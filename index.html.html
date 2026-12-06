@@ -1,0 +1,2212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI正射診断</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Noto Sans JP & Noto Serif JP -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@600;700&display=swap" rel="stylesheet">
+  <!-- Font Awesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <!-- MediaPipe Pose (ブラウザ内リアルタイム骨格推定) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js" crossorigin="anonymous"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            kachi: {
+              900: '#0f172a', // 勝色（濃紺）
+              800: '#1e293b',
+              700: '#334155',
+            },
+            kinari: {
+              50: '#fcfbf7',  // 生成り色
+              100: '#f5f2e9',
+              200: '#e8e2d2',
+            },
+            shu: {
+              500: '#d93829', // 朱色アクセント
+              600: '#b8291c',
+            },
+            matoba: {
+              green: '#15803d', // 正射グリーン
+              amber: '#d97706', // 注意アンバー
+              red: '#dc2626',   // ズレ警告レッド
+            }
+          },
+          fontFamily: {
+            sans: ['"Noto Sans JP"', 'sans-serif'],
+            serif: ['"Noto Serif JP"', 'serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* カスタムスクロールバーと微調整 */
+    body {
+      background-color: #f5f2e9;
+      color: #1e293b;
+    }
+    .serif-title {
+      font-family: 'Noto Serif JP', serif;
+    }
+    /* レンジスライダーの和モダンデザイン */
+    input[type=range] {
+      accent-color: #d93829;
+    }
+    /* トースト通知アニメーション */
+    @keyframes slideInUp {
+      from { transform: translateY(100%); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .toast-enter {
+      animation: slideInUp 0.3s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col font-sans selection:bg-shu-500 selection:text-white">
+
+  <!-- ヘッダー -->
+  <header class="bg-kachi-900 text-kinari-50 shadow-md border-b-4 border-shu-500 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <!-- 弓矢アイコンSVG -->
+        <div class="w-10 h-10 rounded-xl bg-shu-500 flex items-center justify-center shadow-inner shrink-0">
+          <svg class="w-6 h-6 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M5 19L19 5M19 5H13M19 5V11" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 4C11 4 20 13 20 20" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="serif-title text-lg sm:text-xl font-bold tracking-wider">AI正射診断</h1>
+          <p class="text-xs text-slate-300 hidden sm:block">探究テーマ：自分自身が正射を実現し、初心者も正射を実現するには</p>
+        </div>
+      </div>
+
+      <!-- AIステータス表示バッジ -->
+      <div class="flex items-center gap-2">
+        <div id="aiStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-kachi-800 border border-slate-600 text-xs font-medium">
+          <span id="aiStatusDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="aiStatusText">AIモデル初期化中...</span>
+        </div>
+        <button onclick="toggleHelpModal(true)" class="p-2 rounded-xl bg-kachi-800 hover:bg-kachi-700 text-kinari-100 transition text-sm" title="使い方ガイド">
+          <i class="fa-solid fa-circle-question"></i>
+          <span class="hidden md:inline ml-1">使い方</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- メインコンテンツ -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+    <!-- 左カラム：映像・骨格解析ビューア (7/12) -->
+    <section class="lg:col-span-7 flex flex-col gap-4">
+
+      <!-- 入力ソース切り替え＆コントロールバー -->
+      <div class="bg-white rounded-2xl p-3 sm:p-4 shadow-sm border border-kinari-200 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnStartCamera" onclick="startCamera()" class="px-4 py-2.5 rounded-xl bg-kachi-900 hover:bg-kachi-800 text-white font-medium text-sm flex items-center gap-2 transition shadow-sm active:scale-95">
+            <i class="fa-solid fa-video text-shu-500"></i>
+            <span>道場カメラ起動</span>
+          </button>
+
+          <button id="btnSwitchCamera" onclick="switchCameraFacing()" class="px-3.5 py-2.5 rounded-xl bg-kachi-800 hover:bg-kachi-700 text-kinari-50 font-medium text-xs sm:text-sm flex items-center gap-1.5 transition shadow-sm active:scale-95" title="内カメラと外カメラを切り替えます">
+            <i class="fa-solid fa-camera-rotate text-amber-400"></i>
+            <span id="cameraFacingLabel">外カメラ（背面）</span>
+          </button>
+
+          <label class="px-4 py-2.5 rounded-xl bg-kinari-100 hover:bg-kinari-200 text-kachi-900 font-medium text-sm flex items-center gap-2 transition cursor-pointer border border-kinari-200 active:scale-95">
+            <i class="fa-solid fa-file-video text-kachi-700"></i>
+            <span>射形動画を選択</span>
+            <input type="file" id="videoFileInput" accept="video/*" class="hidden" onchange="handleVideoUpload(event)">
+          </label>
+
+          <!-- お手本（理想の射形）画像・動画読み込みボタン -->
+          <label class="px-3.5 py-2.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer border border-sky-200 shadow-sm active:scale-95" title="先生・先輩・ベスト射形の写真や動画から骨格を読み込みます">
+            <i class="fa-solid fa-user-astronaut text-sky-600"></i>
+            <span>お手本読込(画像/動画)</span>
+            <input type="file" id="idealMediaInput" accept="image/*,video/*" class="hidden" onchange="handleIdealMediaUpload(event)">
+          </label>
+
+          <!-- 録画開始・停止ボタン -->
+          <button id="btnRecordToggle" onclick="toggleRecording()" class="px-3.5 py-2.5 rounded-xl bg-shu-500 hover:bg-shu-600 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition shadow-sm active:scale-95" title="AI骨格ラインやガイドを重ねた解析映像を録画して保存します">
+            <span id="recordDotIcon" class="w-2.5 h-2.5 rounded-full bg-white"></span>
+            <span id="recordBtnLabel">録画開始</span>
+            <span id="recordTimerText" class="hidden font-mono text-xs bg-black/25 px-1.5 py-0.5 rounded">00:00</span>
+          </button>
+        </div>
+
+        <!-- ミラー反転スイッチ（Webカメラ自撮り確認用） -->
+        <label class="flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+          <input type="checkbox" id="mirrorToggle" class="rounded text-shu-500 focus:ring-shu-500">
+          <span>左右反転（鏡像）</span>
+        </label>
+      </div>
+
+      <!-- メインキャンバスモニター -->
+      <div class="relative bg-kachi-900 rounded-2xl overflow-hidden shadow-lg border-2 border-kachi-800 aspect-video flex items-center justify-center group" id="canvasContainer">
+        <!-- 非表示のビデオソース要素 -->
+        <video id="inputVideo" class="hidden" playsinline muted></video>
+        <!-- お手本画像・動画解析用の非表示要素 -->
+        <img id="idealRefImage" class="hidden" alt="ideal reference">
+        <video id="idealRefVideo" class="hidden" playsinline muted loop></video>
+        <!-- 描画用キャンバス -->
+        <canvas id="outputCanvas" class="w-full h-full object-contain block"></canvas>
+
+        <!-- ライブ判定ステータスバナー（左上） -->
+        <div id="liveJudgmentBanner" class="hidden absolute top-3 left-3 z-20 flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-kachi-900/85 backdrop-blur-sm border border-slate-600 text-white shadow-md">
+          <div>
+            <div class="text-[10px] text-slate-300 leading-none mb-0.5">正射判定</div>
+            <div id="judgmentLabel" class="text-xs sm:text-sm font-bold leading-tight">計測中...</div>
+          </div>
+          <div class="h-6 w-px bg-slate-600"></div>
+          <div class="font-mono">
+            <span id="liveScoreText" class="text-base font-bold text-emerald-400">--</span>
+            <span class="text-[10px] text-slate-300">点</span>
+          </div>
+        </div>
+
+        <!-- 初期待機オーバーレイ -->
+        <div id="placeholderOverlay" class="absolute inset-0 flex flex-col items-center justify-center text-center p-4 sm:p-6 bg-kachi-900/95 text-kinari-50 z-10">
+          <div class="w-14 h-14 rounded-2xl bg-kachi-800 border border-slate-600 flex items-center justify-center mb-3 text-shu-500 text-2xl">
+            <i class="fa-solid fa-crosshairs"></i>
+          </div>
+          <h2 class="serif-title text-base sm:text-xl font-bold mb-1.5">射形解析の準備が整いました</h2>
+          <p class="text-xs sm:text-sm text-slate-300 max-w-md leading-relaxed mb-4">
+            <strong>「道場カメラ起動」</strong>でリアルタイム判定するか、<strong>「射形動画を選択」</strong>で撮影した動画を読み込んでください。
+          </p>
+          <div class="flex flex-wrap justify-center gap-2.5">
+            <button type="button" onclick="startCamera()" class="px-4 py-2.5 rounded-xl bg-shu-500 hover:bg-shu-600 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 shadow transition">
+              <i class="fa-solid fa-video"></i>
+              <span>道場カメラを起動する</span>
+            </button>
+            <label class="px-4 py-2.5 rounded-xl bg-kachi-800 hover:bg-kachi-700 text-kinari-50 font-bold text-xs sm:text-sm flex items-center gap-1.5 border border-slate-600 cursor-pointer shadow transition">
+              <i class="fa-solid fa-file-video text-amber-400"></i>
+              <span>射形動画を選択する</span>
+              <input type="file" accept="video/*" class="hidden" onchange="handleVideoUpload(event)">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- 動画再生コントロールバー（動画ファイル読込時のみ表示） -->
+      <div id="videoPlaybackControls" class="hidden bg-white rounded-2xl p-3 shadow-sm border border-kinari-200 flex flex-col gap-2.5">
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="toggleVideoPlay()" class="w-9 h-9 rounded-xl bg-kachi-900 text-white flex items-center justify-center hover:bg-kachi-800 transition shrink-0">
+            <i id="iconPlayPause" class="fa-solid fa-pause"></i>
+          </button>
+          <button type="button" onclick="stepFrame(-1)" class="px-2.5 py-1.5 rounded-lg bg-kinari-100 hover:bg-kinari-200 text-kachi-900 text-xs font-bold shrink-0">-1コマ</button>
+          <button type="button" onclick="stepFrame(1)" class="px-2.5 py-1.5 rounded-lg bg-kinari-100 hover:bg-kinari-200 text-kachi-900 text-xs font-bold shrink-0">+1コマ</button>
+          <input type="range" id="videoSeekBar" min="0" max="100" step="0.1" value="0" class="flex-1" oninput="seekVideo(this.value)">
+          <span id="videoTimeDisplay" class="text-xs font-mono text-slate-600 shrink-0">00:00 / 00:00</span>
+        </div>
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-slate-500 font-medium">スロー再生速度（引き分け分析用）:</span>
+          <div class="flex gap-1.5">
+            <button type="button" onclick="setPlaybackRate(0.25, this)" class="speed-btn px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">0.25x</button>
+            <button type="button" onclick="setPlaybackRate(0.5, this)" class="speed-btn px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">0.5x</button>
+            <button type="button" onclick="setPlaybackRate(1.0, this)" class="speed-btn px-2.5 py-1 rounded-lg bg-kachi-900 text-white font-medium">1.0x</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- お手本（理想の射形）比較＆ガイド設定パネル -->
+      <div class="bg-white rounded-2xl p-3.5 sm:p-4 shadow-sm border border-kinari-200 space-y-3">
+        <!-- お手本ゴースト比較バー -->
+        <div class="p-3 rounded-xl bg-sky-50/80 border border-sky-200">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="flex items-center gap-1.5 text-xs font-bold text-sky-950">
+              <i class="fa-solid fa-clone text-sky-600"></i>
+              <span>理想の射形（お手本ゴースト比較）</span>
+              <span id="idealStatusBadge" class="px-2 py-0.5 rounded bg-slate-200 text-slate-600 text-[11px] font-bold">未登録</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="captureCurrentAsIdeal()" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition shadow-sm" title="今映っている姿勢をお手本として登録します">
+                <i class="fa-solid fa-camera mr-1"></i>今の姿勢をお手本登録
+              </button>
+              <label class="px-2.5 py-1 rounded-lg bg-white hover:bg-sky-100 text-sky-900 border border-sky-300 text-[11px] font-bold cursor-pointer transition">
+                <i class="fa-solid fa-film mr-1"></i>画像/動画読込
+                <input type="file" accept="image/*,video/*" class="hidden" onchange="handleIdealMediaUpload(event)">
+              </label>
+              <button type="button" id="btnClearIdeal" onclick="clearIdealPose()" class="hidden px-2 py-1 rounded-lg bg-slate-200 hover:bg-red-100 text-slate-700 hover:text-red-700 text-[11px] font-bold transition">
+                解除
+              </button>
+            </div>
+          </div>
+
+          <!-- お手本動画用コントロールバー（お手本に動画を読込んだ時のみ表示） -->
+          <div id="idealVideoControls" class="hidden flex flex-wrap items-center justify-between gap-2 mb-2 p-2 rounded-lg bg-white border border-sky-200 text-[11px]">
+            <div class="flex items-center gap-1.5">
+              <span class="font-bold text-sky-900"><i class="fa-solid fa-video text-sky-600 mr-1"></i>お手本動画操作:</span>
+              <button type="button" onclick="toggleIdealVideoPlay()" class="px-2 py-1 rounded bg-sky-600 text-white font-bold hover:bg-sky-700">
+                <i id="iconIdealPlayPause" class="fa-solid fa-pause"></i>
+              </button>
+              <button type="button" onclick="stepIdealVideoFrame(-1)" class="px-2 py-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold border border-sky-200">-1コマ</button>
+              <button type="button" onclick="stepIdealVideoFrame(1)" class="px-2 py-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold border border-sky-200">+1コマ</button>
+            </div>
+            <label class="flex items-center gap-1 text-sky-900 font-medium cursor-pointer">
+              <input type="checkbox" id="syncIdealVideoToggle" checked class="rounded text-sky-600">
+              <span>メイン動画と再生同期</span>
+            </label>
+          </div>
+
+          <!-- お手本登録時に表示されるシンクロ率＆差分バー -->
+          <div id="idealComparisonStats" class="hidden grid grid-cols-3 gap-2 pt-2 border-t border-sky-200/80 text-xs">
+            <div class="bg-white rounded-lg p-2 border border-sky-100 text-center">
+              <div class="text-[10px] text-slate-500">お手本一致度</div>
+              <div id="valIdealSync" class="text-base font-bold font-mono text-sky-600">--%</div>
+            </div>
+            <div class="bg-white rounded-lg p-2 border border-sky-100 text-center">
+              <div class="text-[10px] text-slate-500">肩ラインの差</div>
+              <div id="valIdealShoulderDiff" class="text-sm font-bold font-mono text-kachi-900">--.-°</div>
+            </div>
+            <div class="bg-white rounded-lg p-2 border border-sky-100 text-center">
+              <div class="text-[10px] text-slate-500">腕・矢筋の差</div>
+              <div id="valIdealArmsDiff" class="text-sm font-bold font-mono text-kachi-900">--.-°</div>
+            </div>
+          </div>
+          <p id="idealHintText" class="text-[11px] text-sky-800/80">
+            先輩・先生や自分のベスト射形の「画像/動画読込」または「今の姿勢をお手本登録」を押すと、大三〜引き分けの一連の動きも水色ゴーストで重ねて比較できます。
+          </p>
+        </div>
+
+        <!-- 十字ガイド＆骨格表示スイッチ -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+              <input type="checkbox" id="showCrosshairToggle" checked class="rounded text-shu-500">
+              <span>五重十文字ガイド</span>
+            </label>
+            <label class="flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+              <input type="checkbox" id="showSkeletonToggle" checked class="rounded text-shu-500">
+              <span>骨格ライン表示</span>
+            </label>
+            <label id="showIdealGhostLabel" class="hidden flex items-center gap-1.5 font-bold text-sky-800 cursor-pointer">
+              <input type="checkbox" id="showIdealGhostToggle" checked class="rounded text-sky-600">
+              <span>お手本ゴースト重ね表示</span>
+            </label>
+          </div>
+          <label class="flex items-center gap-1.5 font-bold text-kachi-900 cursor-pointer bg-kinari-100 px-2.5 py-1 rounded-lg border border-kinari-200">
+            <input type="checkbox" id="autoFollowGuideToggle" checked class="rounded text-shu-500">
+            <span>体の中心に自動追従</span>
+          </label>
+        </div>
+
+        <div id="manualGuideSlidersBox" class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs opacity-50 pointer-events-none transition-opacity">
+          <div class="bg-kinari-50 p-3 rounded-xl border border-kinari-200">
+            <div class="flex justify-between mb-1">
+              <span class="font-medium text-slate-700">中心縦軸（体幹・矢筋基準）の左右位置</span>
+              <span id="centerXVal" class="font-mono font-bold text-kachi-900">50%</span>
+            </div>
+            <input type="range" id="centerXSlider" min="15" max="85" value="50" class="w-full" oninput="updateGuideSliders()">
+          </div>
+
+          <div class="bg-kinari-50 p-3 rounded-xl border border-kinari-200">
+            <div class="flex justify-between mb-1">
+              <span class="font-medium text-slate-700">肩ライン（水平基準）の上下位置</span>
+              <span id="shoulderYVal" class="font-mono font-bold text-kachi-900">35%</span>
+            </div>
+            <input type="range" id="shoulderYSlider" min="15" max="75" value="35" class="w-full" oninput="updateGuideSliders()">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右カラム：リアルタイム数値解析＆探究実験メモ (5/12) -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- タブ切り替えナビゲーション（射の診断 / 的・実験メモ） -->
+      <div class="bg-white rounded-2xl p-1.5 shadow-sm border border-kinari-200 grid grid-cols-2 gap-1.5">
+        <button id="tabBtnForm" type="button" onclick="switchRightTab('form')" class="py-2.5 px-3 rounded-xl bg-kachi-900 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-sm">
+          <i class="fa-solid fa-compass text-shu-500"></i>
+          <span>射の診断（五重十文字）</span>
+        </button>
+        <button id="tabBtnMato" type="button" onclick="switchRightTab('mato')" class="py-2.5 px-3 rounded-xl bg-kinari-50 hover:bg-kinari-100 text-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition">
+          <i class="fa-solid fa-bullseye text-shu-500"></i>
+          <span>的（矢所）・実験メモ</span>
+        </button>
+      </div>
+
+      <!-- タブ1：五重十文字・姿勢角度リアルタイムモニター（射の診断） -->
+      <div id="tabPanelForm" class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-kinari-200 flex-1 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2 border-b border-kinari-200">
+          <h2 class="serif-title font-bold text-base text-kachi-900 flex items-center gap-2">
+            <i class="fa-solid fa-compass text-shu-500"></i>
+            <span>五重十文字・バランス解析</span>
+          </h2>
+          <div class="flex items-center gap-1.5">
+            <span id="detectedViewAngleBadge" class="text-xs px-2 py-0.5 rounded bg-kachi-900 text-kinari-50 font-bold">方向: 自動認識</span>
+            <span id="strictnessBadge" class="text-xs px-2 py-0.5 rounded bg-red-50 text-shu-600 border border-red-200 font-bold">標準判定 ±1.5°</span>
+          </div>
+        </div>
+
+        <!-- 採点厳しさ調節コントロール -->
+        <div class="mb-3 p-3 rounded-xl bg-kinari-50 border border-kinari-200">
+          <div class="flex items-center justify-between text-xs mb-1.5">
+            <span class="font-bold text-kachi-800"><i class="fa-solid fa-sliders text-shu-500 mr-1"></i>採点厳しさ調節（許容誤差）</span>
+            <span id="strictnessLabel" class="font-mono font-bold text-shu-600">普通（±1.5°）</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-bold text-emerald-700 shrink-0">甘め</span>
+            <input type="range" id="strictnessSlider" min="1" max="5" step="1" value="3" class="flex-1 cursor-pointer" oninput="updateStrictnessSetting(this.value)">
+            <span class="text-[11px] font-bold text-red-700 shrink-0">激辛</span>
+          </div>
+          <div class="flex justify-between text-[10px] text-slate-400 mt-1 px-1">
+            <span>初心者 (±3.5°)</span>
+            <span>標準 (±1.5°)</span>
+            <span>師範 (±0.5°)</span>
+          </div>
+        </div>
+
+        <!-- 4つの主要指標カード（両肩・体幹・両腕高さ・首筋） -->
+        <div class="grid grid-cols-2 gap-2.5 mb-3">
+          <!-- 両肩の水平度 -->
+          <div id="cardShoulder" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 transition-colors">
+            <div class="flex items-center justify-between text-xs text-slate-500 mb-0.5">
+              <span>両肩の水平度</span>
+              <i class="fa-solid fa-arrows-left-right"></i>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valShoulderAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductShoulder" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p class="text-[11px] mt-1 font-medium text-slate-500">肩甲骨の左右高さズレ</p>
+          </div>
+
+          <!-- 体幹（背骨）の垂直度 -->
+          <div id="cardSpine" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 transition-colors">
+            <div class="flex items-center justify-between text-xs text-slate-500 mb-0.5">
+              <span>体幹の垂直度 (3D)</span>
+              <i class="fa-solid fa-arrows-up-down"></i>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valSpineAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductSpine" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p id="descSpineText" class="text-[11px] mt-1 font-medium text-slate-500">前後・左右の傾き総合</p>
+          </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valSpineAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductSpine" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p class="text-[11px] mt-1 font-medium text-slate-500">三重十文字（肩・腰・足）</p>
+          </div>
+
+          <!-- 両腕・肘の水平ライン（矢筋） -->
+          <div id="cardArms" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 transition-colors">
+            <div class="flex items-center justify-between text-xs text-slate-500 mb-0.5">
+              <span>両腕・矢筋水平度</span>
+              <i class="fa-solid fa-minus"></i>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valArmsAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductArms" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p class="text-[11px] mt-1 font-medium text-slate-500">両肘・手首の左右均等性</p>
+          </div>
+
+          <!-- 首筋・頭部の垂直度 -->
+          <div id="cardNeck" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 transition-colors">
+            <div class="flex items-center justify-between text-xs text-slate-500 mb-0.5">
+              <span>首筋の垂直度 (3D)</span>
+              <i class="fa-solid fa-user-check"></i>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valNeckAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductNeck" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p id="descNeckText" class="text-[11px] mt-1 font-medium text-slate-500">五重十文字（首筋と矢）</p>
+          </div>
+            <div class="flex items-baseline justify-between">
+              <div>
+                <span id="valNeckAngle" class="text-xl font-bold font-mono text-kachi-900">--.-</span>
+                <span class="text-xs font-bold text-slate-500">度</span>
+              </div>
+              <span id="deductNeck" class="text-xs font-bold font-mono text-slate-400">0点</span>
+            </div>
+            <p class="text-[11px] mt-1 font-medium text-slate-500">五重十文字（首筋と矢）</p>
+          </div>
+        </div>
+
+        <!-- 減点内訳バッジ一覧 -->
+        <div id="deductionBreakdownBox" class="mb-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-1.5 text-xs">
+          <span class="font-bold text-slate-600 mr-1"><i class="fa-solid fa-list-check text-shu-500 mr-1"></i>減点内訳:</span>
+          <span id="deductionTags" class="text-slate-500">計測待機中...</span>
+        </div>
+
+        <!-- 引き分け・肩甲骨フィードバックコメント -->
+        <div class="bg-kinari-100 rounded-xl p-3.5 border border-kinari-200 mb-3">
+          <div class="text-xs font-bold text-kachi-800 mb-1 flex items-center gap-1.5">
+            <i class="fa-solid fa-lightbulb text-amber-500"></i>
+            <span>AIコーチの厳格診断</span>
+          </div>
+          <p id="aiFeedbackMessage" class="text-xs sm:text-sm text-slate-700 leading-relaxed">
+            映像を開始すると、両肩・体幹・両腕（矢筋）・首筋の4軸を±1.5°の厳格基準で計測し、減点理由をリアルタイムに特定します。
+          </p>
+        </div>
+
+        <!-- 的記録タブへすぐ移動できるショートカットボタン -->
+        <button type="button" onclick="switchRightTab('mato')" class="mt-auto w-full py-2.5 rounded-xl bg-kinari-100 hover:bg-kinari-200 text-kachi-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition border border-kinari-200">
+          <i class="fa-solid fa-bullseye text-shu-500"></i>
+          <span>この診断結果のまま「的（矢所）・メモ」を記録する →</span>
+        </button>
+      </div>
+
+      <!-- タブ2：的（矢所）＆探究・練習記録ノート -->
+      <div id="tabPanelMato" class="hidden bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-kinari-200 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-kinari-200">
+          <h2 class="serif-title font-bold text-base text-kachi-900 flex items-center gap-2">
+            <i class="fa-solid fa-bullseye text-shu-500"></i>
+            <span>的（矢所）・探究実験メモ</span>
+          </h2>
+          <button type="button" onclick="exportLogsCSV()" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm">
+            <i class="fa-solid fa-file-csv"></i>
+            <span>CSV出力</span>
+          </button>
+        </div>
+
+        <!-- 現在の射の診断スコアサマリーバー -->
+        <div class="mb-3 px-3 py-2 rounded-xl bg-kachi-900 text-kinari-50 flex items-center justify-between text-xs">
+          <span class="text-slate-300"><i class="fa-solid fa-link text-amber-400 mr-1"></i>連動中の射診断:</span>
+          <span id="linkedFormSummary" class="font-mono font-bold text-emerald-400">未計測（記録のみ可）</span>
+        </div>
+
+        <!-- メモ入力フォーム -->
+        <form id="memoForm" onsubmit="saveExperimentLog(event)" class="flex flex-col gap-3 mb-4">
+          <!-- 矢所（矢が飛んだ場所）記録インタラクティブ的（1射 / 四つ矢 / 射込み対応） -->
+          <div class="p-3.5 rounded-xl bg-kinari-50 border border-kinari-200">
+            <!-- 記録モード切り替えバー（1射 / 四つ矢 / 射込み） -->
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5 pb-2 border-b border-kinari-200">
+              <div class="flex items-center gap-1 bg-white p-1 rounded-xl border border-kinari-200 text-[11px] font-bold">
+                <button type="button" id="modeBtnSingle" onclick="setShootingMode('single')" class="px-2.5 py-1 rounded-lg bg-kachi-900 text-white transition">1射記録</button>
+                <button type="button" id="modeBtnYotsuya" onclick="setShootingMode('yotsuya')" class="px-2.5 py-1 rounded-lg text-slate-600 hover:bg-kinari-100 transition">四つ矢（4本）</button>
+                <button type="button" id="modeBtnIkomi" onclick="setShootingMode('ikomi')" class="px-2.5 py-1 rounded-lg text-slate-600 hover:bg-kinari-100 transition">射込み（連射）</button>
+              </div>
+              <div class="flex items-center gap-2 text-[11px]">
+                <button type="button" onclick="undoLastArrowHit()" class="text-slate-600 hover:text-kachi-900 font-medium underline"><i class="fa-solid fa-rotate-left mr-0.5"></i>1本戻す</button>
+                <button type="button" onclick="clearArrowHit()" class="text-slate-500 hover:text-shu-600 underline">全クリア</button>
+              </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row items-center gap-3.5">
+              <!-- SVG的（大きくタップしやすいサイズ w-40 h-40） -->
+              <div class="relative w-40 h-40 shrink-0 flex items-center justify-center bg-amber-900/10 rounded-2xl border border-kinari-200 p-1.5 shadow-inner">
+                <svg id="matoSvg" viewBox="-120 -120 240 240" class="w-full h-full cursor-pointer select-none" style="touch-action: manipulation;" onclick="recordArrowHit(event)">
+                  <!-- 透明の全面ヒット領域 -->
+                  <rect x="-120" y="-120" width="240" height="240" fill="transparent"/>
+                  <!-- 霞的（かすみまと）の同心円 -->
+                  <circle cx="0" cy="0" r="95" fill="#1e293b" stroke="#0f172a" stroke-width="2" pointer-events="none"/>
+                  <circle cx="0" cy="0" r="76" fill="#ffffff" pointer-events="none"/>
+                  <circle cx="0" cy="0" r="56" fill="#1e293b" pointer-events="none"/>
+                  <circle cx="0" cy="0" r="36" fill="#ffffff" pointer-events="none"/>
+                  <circle cx="0" cy="0" r="18" fill="#1e293b" pointer-events="none"/>
+                  <!-- 十字ガイド（上下左右の目安） -->
+                  <line x1="-110" y1="0" x2="110" y2="0" stroke="rgba(217,56,41,0.3)" stroke-width="1" stroke-dasharray="3,3" pointer-events="none"/>
+                  <line x1="0" y1="-110" x2="0" y2="110" stroke="rgba(217,56,41,0.3)" stroke-width="1" stroke-dasharray="3,3" pointer-events="none"/>
+                  <!-- 方位ラベル（的の外枠） -->
+                  <text x="0" y="-102" text-anchor="middle" font-size="11" fill="#64748b" font-weight="bold" pointer-events="none">上</text>
+                  <text x="0" y="112" text-anchor="middle" font-size="11" fill="#64748b" font-weight="bold" pointer-events="none">下</text>
+                  <text x="-106" y="4" text-anchor="middle" font-size="11" fill="#64748b" font-weight="bold" pointer-events="none">前</text>
+                  <text x="106" y="4" text-anchor="middle" font-size="11" fill="#64748b" font-weight="bold" pointer-events="none">後</text>
+                  <!-- 複数着弾マーカー描画コンテナ -->
+                  <g id="arrowHitsLayer" pointer-events="none"></g>
+                </svg>
+              </div>
+              <div class="flex-1 w-full text-xs space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-slate-500">的中集計:</span>
+                    <span id="arrowResultBadge" class="px-2.5 py-0.5 rounded bg-slate-200 text-slate-600 font-bold">未記録</span>
+                  </div>
+                  <span id="shootingCountBadge" class="font-mono font-bold text-kachi-900 bg-white px-2 py-0.5 rounded border border-kinari-200">0本記録中</span>
+                </div>
+                <div class="text-slate-700 font-medium">
+                  直近・傾向: <strong id="arrowDirectionText" class="text-kachi-900">的をタップして矢所を記録</strong>
+                </div>
+                <!-- 四つ矢・射込みの1本ごとの履歴チップ一覧 -->
+                <div id="arrowChipsList" class="flex flex-wrap gap-1 max-h-16 overflow-y-auto pt-0.5"></div>
+                <p id="shootingModeHint" class="text-[11px] text-slate-500 leading-relaxed">
+                  1射ずつタップして着弾位置を記録します。四つ矢や射込みに切り替えると連続で記録できます。
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">練習条件・補助の有無</label>
+              <select id="memoCondition" class="w-full rounded-xl border border-slate-300 bg-kinari-50 px-3 py-2 text-xs font-medium focus:outline-none focus:border-shu-500">
+                <option value="1人練習（意識なし）">1人練習（通常）</option>
+                <option value="1人練習（言語化意識）">1人練習（言語化意識あり）</option>
+                <option value="後ろから肩甲骨補助あり">後ろから肩甲骨補助あり</option>
+                <option value="補助直後の1人再現">補助直後の1人再現</option>
+                <option value="初心者ペア検証">初心者ペア検証</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">着目した射法八節</label>
+              <select id="memoPhase" class="w-full rounded-xl border border-slate-300 bg-kinari-50 px-3 py-2 text-xs font-medium focus:outline-none focus:border-shu-500">
+                <option value="引き分け始めた瞬間">引き分け始めた瞬間</option>
+                <option value="大三〜引き分け途中">大三〜引き分け途中</option>
+                <option value="会（五重十文字）">会（五重十文字）</option>
+                <option value="打ち起こし〜大三">打ち起こし〜大三</option>
+                <option value="離れ・残心">離れ・残心</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">肩甲骨・押し方の感覚メモ（言語化）</label>
+            <textarea id="memoNote" rows="2" required placeholder="例：引き分け始めに右肩が少し上がる癖があったが、後ろから肩甲骨を下げてもらうと矢筋に真っ直ぐ引けた。" class="w-full rounded-xl border border-slate-300 bg-kinari-50 px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-shu-500"></textarea>
+          </div>
+
+          <button type="submit" class="w-full py-2.5 rounded-xl bg-shu-500 hover:bg-shu-600 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-sm active:scale-98">
+            <i class="fa-solid fa-pen-to-square"></i>
+            <span>矢所・診断スコア・メモをまとめて保存</span>
+          </button>
+        </form>
+
+        <!-- 記録一覧リスト -->
+        <div class="flex items-center justify-between text-xs text-slate-500 mb-2">
+          <span>保存済みの検証ログ (<span id="logCount">0</span>件)</span>
+          <button type="button" onclick="clearAllLogs()" class="text-slate-400 hover:text-red-600 underline">履歴クリア</button>
+        </div>
+
+        <div id="experimentLogList" class="flex-1 overflow-y-auto max-h-56 space-y-2 pr-1">
+          <!-- JavaScriptで動的にログカードを描画 -->
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 使い方モーダル -->
+  <div id="helpModal" class="hidden fixed inset-0 bg-kachi-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-kinari-200 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-200 mb-4">
+        <h3 class="serif-title font-bold text-lg text-kachi-900">道場での使い方・探究活用ガイド</h3>
+        <button onclick="toggleHelpModal(false)" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
+        <div class="p-3 rounded-xl bg-kinari-100 border border-kinari-200">
+          <p class="font-bold text-kachi-900 mb-1">1. カメラの設置位置（全方向3D対応）</p>
+          <p><strong>正面・背面・斜め45°・真横（射場の後方/前方）</strong>のどの位置からでもAIが3次元骨格（奥行きZ軸含む）で姿勢を自動判定します。真横から撮ると、正面からは見えにくい<strong>体の前後傾き（のけぞり・突っ込み）</strong>や<strong>腕の前後ブレ</strong>も正確にチェックできます。</p>
+        </div>
+        <div class="p-3 rounded-xl bg-kinari-100 border border-kinari-200">
+          <p class="font-bold text-kachi-900 mb-1">2. 「引き分け始めた瞬間」の分析方法</p>
+          <p>スマホで撮影した動画を読み込み、<strong>「0.25x（超スロー）」</strong>や<strong>「+1コマ / -1コマ」</strong>ボタンを使うと、引き分け始めに肩甲骨が浮いて肩が上がっていないか、体が傾いていないかを1フレームずつ検証できます。</p>
+        </div>
+        <div class="p-3 rounded-xl bg-kinari-100 border border-kinari-200">
+          <p class="font-bold text-kachi-900 mb-1">3. 探究レポート用のデータ出力</p>
+          <p>「後ろから肩甲骨補助あり」と「1人練習」のデータをそれぞれ記録し、<strong>「CSV出力」</strong>ボタンを押すとExcelやスプレッドシートでそのままグラフ化できる実験データがダウンロードされます。</p>
+        </div>
+      </div>
+      <button onclick="toggleHelpModal(false)" class="mt-5 w-full py-2.5 rounded-xl bg-kachi-900 text-white font-bold text-sm">閉じる</button>
+    </div>
+  </div>
+
+  <!-- トースト通知エリア -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    // ==========================================
+    // グローバル状態管理
+    // ==========================================
+    const videoElement = document.getElementById('inputVideo');
+    const canvasElement = document.getElementById('outputCanvas');
+    const canvasCtx = canvasElement.getContext('2d');
+
+    let poseDetector = null;
+    let isAiReady = false;
+    let currentMode = 'idle'; // 'idle' | 'camera' | 'video'
+    let animationFrameId = null;
+    let mediaStream = null;
+    let currentFacingMode = 'environment'; // 'environment' (外カメラ) | 'user' (内カメラ)
+
+    // 録画用変数（MediaRecorder）
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+    let recordTimerInterval = null;
+    let recordStartTime = 0;
+
+    // 最新の計測数値（メモ保存用）
+    let latestMetrics = {
+      shoulderAngle: null,
+      spineAngle: null,
+      armsAngle: null,
+      neckAngle: null,
+      score: null,
+      status: '未計測',
+      deductionsSummary: '',
+      idealSyncRate: null
+    };
+
+    // お手本（理想の射形）骨格データ保持用
+    // type: 'static' (静止画・現在姿勢) | 'video' (お手本動画)
+    let idealPoseData = null; // { type, label, normalizedLm, angles: { shoulderAngle, spineAngle, armsAngle, neckAngle } }
+    let latestDetectedLandmarks = null;
+    let latestDetectedWorldLandmarks = null;
+    let showIdealGhost = true;
+    let idealMediaDetector = null;
+    let idealVideoObjectUrl = null;
+    let isProcessingIdealVideoFrame = false;
+
+    // 採点厳しさ設定（1:とても甘い 〜 5:師範レベル激辛）
+    const STRICTNESS_PRESETS = {
+      1: { name: 'とても甘め（初心者体験）', tolMain: 3.5, tolSub: 4.5, multMain: 4.5, multSub: 3.0, badge: '甘め判定 ±3.5°' },
+      2: { name: 'やや甘め（練習初期）',     tolMain: 2.5, tolSub: 3.2, multMain: 6.5, multSub: 4.5, badge: 'やや甘め ±2.5°' },
+      3: { name: '標準（基本基準）',         tolMain: 1.5, tolSub: 2.0, multMain: 9.5, multSub: 6.5, badge: '標準判定 ±1.5°' },
+      4: { name: '厳しめ（試合・審査）',     tolMain: 1.0, tolSub: 1.4, multMain: 13.0, multSub: 8.5, badge: '厳格判定 ±1.0°' },
+      5: { name: '激辛（師範・正射追求）',   tolMain: 0.5, tolSub: 0.8, multMain: 18.0, multSub: 12.0, badge: '師範激辛 ±0.5°' }
+    };
+    let currentStrictnessLevel = 3;
+
+    // 矢所（着弾データ）保持用（単射・四つ矢・射込み対応）
+    let shootingMode = 'single'; // 'single' | 'yotsuya' | 'ikomi'
+    let currentArrowHits = [];   // [{ shotNum, x, y, isHit, zoneName, dirText, summary }]
+
+    // ガイドライン設定
+    let guideConfig = {
+      centerXRatio: 0.5,
+      shoulderYRatio: 0.35,
+      showCrosshair: true,
+      showSkeleton: true,
+      autoFollow: true
+    };
+
+    // スムーズ追従用の現在座標比率
+    let smoothedCenterX = 0.5;
+    let smoothedShoulderY = 0.35;
+
+    // ==========================================
+    // 初期化・MediaPipe Poseセットアップ
+    // ==========================================
+    function initMediaPipePose() {
+      try {
+        if (typeof Pose === 'undefined') {
+          updateAiStatusBadge('error', 'AIライブラリ読込失敗');
+          return;
+        }
+        poseDetector = new Pose({
+          locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${file}`
+        });
+        poseDetector.setOptions({
+          modelComplexity: 1,
+          smoothLandmarks: true,
+          enableSegmentation: false,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5
+        });
+        poseDetector.onResults(onPoseResults);
+        isAiReady = true;
+        updateAiStatusBadge('ready', 'AI骨格認識 準備完了');
+      } catch (e) {
+        console.error('Pose init error:', e);
+        updateAiStatusBadge('error', 'AI初期化エラー');
+      }
+    }
+
+    function updateAiStatusBadge(state, text) {
+      const dot = document.getElementById('aiStatusDot');
+      const label = document.getElementById('aiStatusText');
+      if (!dot || !label) return;
+      label.textContent = text;
+      dot.className = 'w-2.5 h-2.5 rounded-full ' + (
+        state === 'ready' ? 'bg-emerald-400' :
+        state === 'active' ? 'bg-emerald-400 animate-ping' :
+        state === 'error' ? 'bg-red-500' : 'bg-amber-400 animate-pulse'
+      );
+    }
+
+    function stopCurrentSource() {
+      if (animationFrameId) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        mediaStream = null;
+      }
+      videoElement.pause();
+      videoElement.removeAttribute('src');
+      videoElement.load();
+      document.getElementById('videoPlaybackControls').classList.add('hidden');
+    }
+
+    // ==========================================
+    // 入力モード切替（道場カメラ・動画ファイル）
+    // ==========================================
+    async function startCamera() {
+      stopCurrentSource();
+      currentMode = 'camera';
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Camera API unavailable');
+        }
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        videoElement.srcObject = mediaStream;
+        await videoElement.play();
+
+        document.getElementById('mirrorToggle').checked = (currentFacingMode === 'user');
+        document.getElementById('placeholderOverlay').classList.add('hidden');
+        document.getElementById('liveJudgmentBanner').classList.remove('hidden');
+        updateAiStatusBadge('active', '道場カメラ解析中');
+        showToast(`${currentFacingMode === 'environment' ? '外カメラ（背面）' : '内カメラ（前面）'}を起動しました`);
+        processVideoFrameLoop();
+      } catch (err) {
+        console.error('Camera start error:', err);
+        currentMode = 'idle';
+        document.getElementById('placeholderOverlay').classList.remove('hidden');
+        showToast('カメラの起動に失敗しました。ブラウザのカメラ許可を確認するか「射形動画を選択」をご利用ください', 'error');
+      }
+    }
+
+    function switchCameraFacing() {
+      currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+      const label = document.getElementById('cameraFacingLabel');
+      if (label) {
+        label.textContent = currentFacingMode === 'environment' ? '外カメラ（背面）' : '内カメラ（前面）';
+      }
+      if (currentMode === 'camera') {
+        startCamera();
+      } else {
+        showToast(`カメラ設定を「${currentFacingMode === 'environment' ? '外カメラ（背面）' : '内カメラ（前面）'}」に切り替えました`);
+      }
+    }
+
+    function handleVideoUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      stopCurrentSource();
+      currentMode = 'video';
+
+      const fileURL = URL.createObjectURL(file);
+      videoElement.srcObject = null;
+      videoElement.src = fileURL;
+      videoElement.loop = true;
+      document.getElementById('mirrorToggle').checked = false;
+
+      videoElement.onloadedmetadata = () => {
+        document.getElementById('placeholderOverlay').classList.add('hidden');
+        document.getElementById('liveJudgmentBanner').classList.remove('hidden');
+        document.getElementById('videoPlaybackControls').classList.remove('hidden');
+        videoElement.play();
+        document.getElementById('iconPlayPause').className = 'fa-solid fa-pause';
+        updateAiStatusBadge('active', '動画スロー解析中');
+        processVideoFrameLoop();
+      };
+    }
+
+    function toggleVideoPlay() {
+      if (currentMode !== 'video') return;
+      const icon = document.getElementById('iconPlayPause');
+      const idealVid = document.getElementById('idealRefVideo');
+      const syncIdeal = document.getElementById('syncIdealVideoToggle')?.checked;
+
+      if (videoElement.paused) {
+        videoElement.play();
+        icon.className = 'fa-solid fa-pause';
+        if (idealPoseData?.type === 'video' && syncIdeal && idealVid.paused) {
+          idealVid.play();
+          document.getElementById('iconIdealPlayPause').className = 'fa-solid fa-pause';
+        }
+      } else {
+        videoElement.pause();
+        icon.className = 'fa-solid fa-play';
+        if (idealPoseData?.type === 'video' && syncIdeal && !idealVid.paused) {
+          idealVid.pause();
+          document.getElementById('iconIdealPlayPause').className = 'fa-solid fa-play';
+        }
+      }
+    }
+
+    function stepFrame(direction) {
+      if (currentMode !== 'video') return;
+      videoElement.pause();
+      document.getElementById('iconPlayPause').className = 'fa-solid fa-play';
+      const stepSec = 1 / 30;
+      videoElement.currentTime = Math.max(0, Math.min(videoElement.duration || 0, videoElement.currentTime + direction * stepSec));
+
+      const idealVid = document.getElementById('idealRefVideo');
+      const syncIdeal = document.getElementById('syncIdealVideoToggle')?.checked;
+      if (idealPoseData?.type === 'video' && syncIdeal && idealVid.duration) {
+        idealVid.pause();
+        document.getElementById('iconIdealPlayPause').className = 'fa-solid fa-play';
+        idealVid.currentTime = Math.max(0, Math.min(idealVid.duration, idealVid.currentTime + direction * stepSec));
+      }
+    }
+
+    function seekVideo(percent) {
+      if (currentMode !== 'video' || !videoElement.duration) return;
+      videoElement.currentTime = (percent / 100) * videoElement.duration;
+    }
+
+    function setPlaybackRate(rate, btnEl) {
+      videoElement.playbackRate = rate;
+      const idealVid = document.getElementById('idealRefVideo');
+      if (idealPoseData?.type === 'video' && document.getElementById('syncIdealVideoToggle')?.checked) {
+        idealVid.playbackRate = rate;
+      }
+      document.querySelectorAll('.speed-btn').forEach(b => {
+        b.className = 'speed-btn px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium';
+      });
+      if (btnEl) {
+        btnEl.className = 'speed-btn px-2.5 py-1 rounded-lg bg-kachi-900 text-white font-medium';
+      }
+      showToast(`再生速度を ${rate}x に変更しました`);
+    }
+
+    async function processVideoFrameLoop() {
+      if (currentMode !== 'camera' && currentMode !== 'video') return;
+
+      if (currentMode === 'video' && videoElement.duration) {
+        const pct = (videoElement.currentTime / videoElement.duration) * 100;
+        document.getElementById('videoSeekBar').value = pct;
+        document.getElementById('videoTimeDisplay').textContent =
+          `${formatTime(videoElement.currentTime)} / ${formatTime(videoElement.duration)}`;
+      }
+
+      // お手本動画が有効な場合は、お手本動画の現在フレームから骨格をリアルタイム抽出
+      if (idealPoseData?.type === 'video' && !isProcessingIdealVideoFrame) {
+        updateIdealVideoPoseFrame();
+      }
+
+      if (videoElement.readyState >= 2) {
+        if (isAiReady && poseDetector) {
+          try {
+            await poseDetector.send({ image: videoElement });
+          } catch (e) {
+            drawRawVideoFallback();
+          }
+        } else {
+          drawRawVideoFallback();
+        }
+      }
+
+      animationFrameId = requestAnimationFrame(processVideoFrameLoop);
+    }
+
+    async function updateIdealVideoPoseFrame() {
+      const idealVid = document.getElementById('idealRefVideo');
+      if (!idealVid || idealVid.readyState < 2 || !idealMediaDetector) return;
+      isProcessingIdealVideoFrame = true;
+      try {
+        await idealMediaDetector.send({ image: idealVid });
+      } catch (e) {
+        // ignore transient frame error
+      } finally {
+        isProcessingIdealVideoFrame = false;
+      }
+    }
+
+    function drawRawVideoFallback() {
+      const w = videoElement.videoWidth || 640;
+      const h = videoElement.videoHeight || 480;
+      if (canvasElement.width !== w || canvasElement.height !== h) {
+        canvasElement.width = w;
+        canvasElement.height = h;
+      }
+      const isMirror = document.getElementById('mirrorToggle').checked;
+      canvasCtx.save();
+      if (isMirror) {
+        canvasCtx.translate(w, 0);
+        canvasCtx.scale(-1, 1);
+      }
+      canvasCtx.drawImage(videoElement, 0, 0, w, h);
+      canvasCtx.restore();
+      if (guideConfig.showCrosshair) drawCrosshairGuides(w, h);
+      drawRecordingHudOverlay(w, h);
+    }
+
+    // ==========================================
+    // MediaPipe Pose 検出結果の描画＆五重十文字採点
+    // ==========================================
+    function onPoseResults(results) {
+      const w = results.image.width || videoElement.videoWidth || 640;
+      const h = results.image.height || videoElement.videoHeight || 480;
+      if (canvasElement.width !== w || canvasElement.height !== h) {
+        canvasElement.width = w;
+        canvasElement.height = h;
+      }
+
+      const isMirror = document.getElementById('mirrorToggle').checked;
+      canvasCtx.save();
+      if (isMirror) {
+        canvasCtx.translate(w, 0);
+        canvasCtx.scale(-1, 1);
+      }
+      canvasCtx.drawImage(results.image, 0, 0, w, h);
+
+      if (results.poseLandmarks) {
+        const mappedLandmarks = results.poseLandmarks.map(pt => ({
+          x: pt.x * w,
+          y: pt.y * h,
+          z: (pt.z || 0) * w,
+          visibility: pt.visibility
+        }));
+
+        const worldLandmarks = results.poseWorldLandmarks || null;
+        latestDetectedLandmarks = mappedLandmarks;
+        latestDetectedWorldLandmarks = worldLandmarks;
+
+        const analysis = analyzeKyudoForm(mappedLandmarks, worldLandmarks);
+        const idealComparison = compareWithIdealPose(mappedLandmarks, analysis);
+        updateMetricsUI(analysis, idealComparison);
+        updateAutoGuidePosition(mappedLandmarks, w, h, isMirror);
+
+        // お手本（理想の射形）ゴースト骨格を現在の射手の体幹・肩に自動位置合わせして重ね描画
+        if (idealPoseData && showIdealGhost) {
+          drawIdealGhostSkeleton(mappedLandmarks, idealPoseData);
+        }
+
+        if (guideConfig.showSkeleton) {
+          drawKyudoSkeleton(mappedLandmarks, analysis);
+        }
+      }
+
+      canvasCtx.restore();
+
+      if (guideConfig.showCrosshair) {
+        drawCrosshairGuides(w, h);
+      }
+      drawRecordingHudOverlay(w, h);
+    }
+
+    // ==========================================
+    // 理想の射形（お手本）登録・正規化・比較ロジック
+    // ==========================================
+    function normalizeLandmarksForIdeal(lm) {
+      const lShoulder = lm[11], rShoulder = lm[12];
+      const lHip = lm[23], rHip = lm[24];
+      if (!lShoulder || !rShoulder || !lHip || !rHip) return null;
+
+      const midShoulder = { x: (lShoulder.x + rShoulder.x) / 2, y: (lShoulder.y + rShoulder.y) / 2 };
+      const midHip = { x: (lHip.x + rHip.x) / 2, y: (lHip.y + rHip.y) / 2 };
+      const scale = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y) || 1;
+
+      const normalized = {};
+      [0, 11, 12, 13, 14, 15, 16, 23, 24].forEach(idx => {
+        if (lm[idx]) {
+          normalized[idx] = {
+            dx: (lm[idx].x - midShoulder.x) / scale,
+            dy: (lm[idx].y - midShoulder.y) / scale
+          };
+        }
+      });
+      return normalized;
+    }
+
+    function captureCurrentAsIdeal() {
+      if (!latestDetectedLandmarks) {
+        showToast('先にカメラまたは動画を再生して射手を映してください', 'error');
+        return;
+      }
+      const norm = normalizeLandmarksForIdeal(latestDetectedLandmarks);
+      if (!norm) {
+        showToast('骨格が正しく検出されていません', 'error');
+        return;
+      }
+      stopIdealVideoPlayback();
+      const analysis = analyzeKyudoForm(latestDetectedLandmarks, latestDetectedWorldLandmarks);
+      const timeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setIdealPoseData('static', `静止画登録 (${timeStr})`, norm, analysis);
+      showToast('現在の射形を「理想のお手本」として登録しました！');
+    }
+
+    async function ensureIdealMediaDetector(isVideoMode) {
+      if (typeof Pose === 'undefined') return null;
+      if (!idealMediaDetector) {
+        idealMediaDetector = new Pose({
+          locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${f}`
+        });
+      }
+      idealMediaDetector.setOptions({
+        staticImageMode: !isVideoMode,
+        modelComplexity: 1,
+        smoothLandmarks: isVideoMode,
+        minDetectionConfidence: 0.4,
+        minTrackingConfidence: 0.4
+      });
+      return idealMediaDetector;
+    }
+
+    async function handleIdealMediaUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      if (typeof Pose === 'undefined') {
+        showToast('AIモデルの読み込みを待ってから再度お試しください', 'error');
+        return;
+      }
+
+      const isVideo = file.type.startsWith('video/');
+      const shortName = file.name.length > 12 ? file.name.slice(0, 12) + '…' : file.name;
+
+      if (isVideo) {
+        // お手本動画の読み込み
+        stopIdealVideoPlayback();
+        const detector = await ensureIdealMediaDetector(true);
+        if (!detector) return;
+
+        const idealVid = document.getElementById('idealRefVideo');
+        idealVideoObjectUrl = URL.createObjectURL(file);
+        idealVid.src = idealVideoObjectUrl;
+        idealVid.playbackRate = videoElement.playbackRate || 1.0;
+
+        detector.onResults((results) => {
+          if (!results.poseLandmarks) return;
+          const w = idealVid.videoWidth || 640;
+          const h = idealVid.videoHeight || 480;
+          const mapped = results.poseLandmarks.map(pt => ({
+            x: pt.x * w,
+            y: pt.y * h,
+            z: (pt.z || 0) * w,
+            visibility: pt.visibility
+          }));
+          const norm = normalizeLandmarksForIdeal(mapped);
+          if (!norm) return;
+          const analysis = analyzeKyudoForm(mapped, results.poseWorldLandmarks || null);
+          if (idealPoseData && idealPoseData.type === 'video') {
+            idealPoseData.normalizedLm = norm;
+            idealPoseData.angles = {
+              shoulderAngle: analysis.shoulderAngle,
+              spineAngle: analysis.spineAngle,
+              armsAngle: analysis.armsAngle,
+              neckAngle: analysis.neckAngle
+            };
+          } else {
+            setIdealPoseData('video', `動画: ${shortName}`, norm, analysis);
+          }
+        });
+
+        idealVid.onloadeddata = async () => {
+          document.getElementById('idealVideoControls').classList.remove('hidden');
+          document.getElementById('iconIdealPlayPause').className = 'fa-solid fa-pause';
+          await idealVid.play();
+          // 初期フレームを即時1回解析してUIを有効化
+          await updateIdealVideoPoseFrame();
+          if (!idealPoseData) {
+            setIdealPoseData('video', `動画: ${shortName}`, {}, { shoulderAngle: 0, spineAngle: 0, armsAngle: 0, neckAngle: 0 });
+          }
+          showToast('お手本動画を読み込みました！大三〜引き分けの動きを連続比較できます');
+        };
+      } else {
+        // お手本静止画（写真）の読み込み
+        stopIdealVideoPlayback();
+        showToast('お手本画像の骨格をAI解析しています...');
+        const detector = await ensureIdealMediaDetector(false);
+        if (!detector) return;
+
+        const imgEl = document.getElementById('idealRefImage');
+        const url = URL.createObjectURL(file);
+
+        imgEl.onload = async () => {
+          try {
+            detector.onResults((results) => {
+              URL.revokeObjectURL(url);
+              if (!results.poseLandmarks) {
+                showToast('画像から人物の骨格を検出できませんでした。全身〜上半身が映った写真を選んでください', 'error');
+                return;
+              }
+              const w = imgEl.naturalWidth || 640;
+              const h = imgEl.naturalHeight || 480;
+              const mapped = results.poseLandmarks.map(pt => ({
+                x: pt.x * w,
+                y: pt.y * h,
+                z: (pt.z || 0) * w,
+                visibility: pt.visibility
+              }));
+              const norm = normalizeLandmarksForIdeal(mapped);
+              const analysis = analyzeKyudoForm(mapped, results.poseWorldLandmarks || null);
+              setIdealPoseData('static', `画像: ${shortName}`, norm, analysis);
+              showToast('お手本画像の骨格を読み込みました！比較を開始します');
+            });
+
+            await detector.send({ image: imgEl });
+          } catch (err) {
+            console.error('Ideal image pose error:', err);
+            showToast('お手本画像の解析中にエラーが発生しました', 'error');
+          }
+        };
+        imgEl.src = url;
+      }
+
+      event.target.value = '';
+    }
+
+    function toggleIdealVideoPlay() {
+      const idealVid = document.getElementById('idealRefVideo');
+      const icon = document.getElementById('iconIdealPlayPause');
+      if (!idealVid || idealPoseData?.type !== 'video') return;
+      if (idealVid.paused) {
+        idealVid.play();
+        icon.className = 'fa-solid fa-pause';
+      } else {
+        idealVid.pause();
+        icon.className = 'fa-solid fa-play';
+      }
+    }
+
+    async function stepIdealVideoFrame(direction) {
+      const idealVid = document.getElementById('idealRefVideo');
+      if (!idealVid || idealPoseData?.type !== 'video') return;
+      idealVid.pause();
+      document.getElementById('iconIdealPlayPause').className = 'fa-solid fa-play';
+      const stepSec = 1 / 30;
+      idealVid.currentTime = Math.max(0, Math.min(idealVid.duration || 0, idealVid.currentTime + direction * stepSec));
+      setTimeout(() => updateIdealVideoPoseFrame(), 60);
+    }
+
+    function stopIdealVideoPlayback() {
+      const idealVid = document.getElementById('idealRefVideo');
+      if (idealVid) {
+        idealVid.pause();
+        idealVid.removeAttribute('src');
+        idealVid.load();
+      }
+      if (idealVideoObjectUrl) {
+        URL.revokeObjectURL(idealVideoObjectUrl);
+        idealVideoObjectUrl = null;
+      }
+      document.getElementById('idealVideoControls')?.classList.add('hidden');
+    }
+
+    function setIdealPoseData(type, label, normalizedLm, analysis) {
+      idealPoseData = {
+        type,
+        label,
+        normalizedLm,
+        angles: {
+          shoulderAngle: analysis.shoulderAngle,
+          spineAngle: analysis.spineAngle,
+          armsAngle: analysis.armsAngle,
+          neckAngle: analysis.neckAngle
+        }
+      };
+
+      const badge = document.getElementById('idealStatusBadge');
+      badge.textContent = label;
+      badge.className = 'px-2 py-0.5 rounded bg-sky-600 text-white text-[11px] font-bold';
+
+      document.getElementById('btnClearIdeal').classList.remove('hidden');
+      document.getElementById('idealComparisonStats').classList.remove('hidden');
+      document.getElementById('idealHintText').classList.add('hidden');
+      document.getElementById('showIdealGhostLabel').classList.remove('hidden');
+    }
+
+    function clearIdealPose() {
+      stopIdealVideoPlayback();
+      idealPoseData = null;
+      latestMetrics.idealSyncRate = null;
+      const badge = document.getElementById('idealStatusBadge');
+      badge.textContent = '未登録';
+      badge.className = 'px-2 py-0.5 rounded bg-slate-200 text-slate-600 text-[11px] font-bold';
+
+      document.getElementById('btnClearIdeal').classList.add('hidden');
+      document.getElementById('idealComparisonStats').classList.add('hidden');
+      document.getElementById('idealHintText').classList.remove('hidden');
+      document.getElementById('showIdealGhostLabel').classList.add('hidden');
+      showToast('お手本比較を解除しました');
+    }
+
+    function compareWithIdealPose(currentLm, currentAnalysis) {
+      if (!idealPoseData) return null;
+
+      const curNorm = normalizeLandmarksForIdeal(currentLm);
+      if (!curNorm) return null;
+
+      // 主要関節（両肩・両肘・両手首・腰）の相対位置ズレから一致度(%)を算出
+      const keyIndices = [11, 12, 13, 14, 15, 16, 23, 24];
+      let totalDist = 0;
+      let count = 0;
+      keyIndices.forEach(idx => {
+        if (curNorm[idx] && idealPoseData.normalizedLm[idx]) {
+          const d = Math.hypot(
+            curNorm[idx].dx - idealPoseData.normalizedLm[idx].dx,
+            curNorm[idx].dy - idealPoseData.normalizedLm[idx].dy
+          );
+          totalDist += d;
+          count++;
+        }
+      });
+
+      const avgDist = count > 0 ? totalDist / count : 1;
+      const syncRate = Math.max(0, Math.min(100, Math.round(100 - avgDist * 145)));
+
+      const shoulderDiff = Math.abs(currentAnalysis.shoulderAngle - idealPoseData.angles.shoulderAngle);
+      const armsDiff = Math.abs(currentAnalysis.armsAngle - idealPoseData.angles.armsAngle);
+
+      return { syncRate, shoulderDiff, armsDiff };
+    }
+
+    function drawIdealGhostSkeleton(currentLm, ideal) {
+      const lShoulder = currentLm[11], rShoulder = currentLm[12];
+      const lHip = currentLm[23], rHip = currentLm[24];
+      if (!lShoulder || !rShoulder || !lHip || !rHip) return;
+
+      // 現在の射手の肩中点と体幹サイズにスケーリングして重ねる
+      const midShoulder = { x: (lShoulder.x + rShoulder.x) / 2, y: (lShoulder.y + rShoulder.y) / 2 };
+      const midHip = { x: (lHip.x + rHip.x) / 2, y: (lHip.y + rHip.y) / 2 };
+      const scale = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y) || 1;
+
+      const pt = (idx) => {
+        const p = ideal.normalizedLm[idx];
+        if (!p) return null;
+        return {
+          x: midShoulder.x + p.dx * scale,
+          y: midShoulder.y + p.dy * scale
+        };
+      };
+
+      const iLS = pt(11), iRS = pt(12);
+      const iLE = pt(13), iRE = pt(14);
+      const iLW = pt(15), iRW = pt(16);
+      const iLH = pt(23), iRH = pt(24);
+      const iNose = pt(0);
+
+      canvasCtx.save();
+      canvasCtx.strokeStyle = 'rgba(56, 189, 248, 0.85)'; // 鮮やかな水色ゴースト
+      canvasCtx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+      canvasCtx.lineWidth = 4;
+      canvasCtx.setLineDash([7, 5]);
+      canvasCtx.lineCap = 'round';
+
+      // お手本：両肩ライン
+      if (iLS && iRS) {
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(iLS.x, iLS.y);
+        canvasCtx.lineTo(iRS.x, iRS.y);
+        canvasCtx.stroke();
+      }
+      // お手本：体幹ライン
+      if (iLS && iRS && iLH && iRH) {
+        const iMidS = { x: (iLS.x + iRS.x) / 2, y: (iLS.y + iRS.y) / 2 };
+        const iMidH = { x: (iLH.x + iRH.x) / 2, y: (iLH.y + iRH.y) / 2 };
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(iMidS.x, iMidS.y);
+        canvasCtx.lineTo(iMidH.x, iMidH.y);
+        canvasCtx.stroke();
+
+        if (iNose) {
+          canvasCtx.beginPath();
+          canvasCtx.moveTo(iNose.x, iNose.y);
+          canvasCtx.lineTo(iMidS.x, iMidS.y);
+          canvasCtx.stroke();
+        }
+      }
+      // お手本：両腕ライン
+      if (iLS && iLE && iLW) {
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(iLS.x, iLS.y);
+        canvasCtx.lineTo(iLE.x, iLE.y);
+        canvasCtx.lineTo(iLW.x, iLW.y);
+        canvasCtx.stroke();
+      }
+      if (iRS && iRE && iRW) {
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(iRS.x, iRS.y);
+        canvasCtx.lineTo(iRE.x, iRE.y);
+        canvasCtx.lineTo(iRW.x, iRW.y);
+        canvasCtx.stroke();
+      }
+
+      // お手本関節リング
+      canvasCtx.setLineDash([]);
+      [iLS, iRS, iLE, iRE, iLW, iRW].forEach(p => {
+        if (!p) return;
+        canvasCtx.beginPath();
+        canvasCtx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        canvasCtx.stroke();
+      });
+
+      canvasCtx.restore();
+    }
+
+    // 体の中心に十字ガイドラインを自動追従させる関数
+    function updateAutoGuidePosition(lm, w, h, isMirror) {
+      if (!guideConfig.autoFollow) return;
+      const lShoulder = lm[11], rShoulder = lm[12];
+      const lHip = lm[23], rHip = lm[24];
+      if (!lShoulder || !rShoulder || !lHip || !rHip) return;
+
+      const midShoulderX = (lShoulder.x + rShoulder.x) / 2;
+      const midShoulderY = (lShoulder.y + rShoulder.y) / 2;
+      const midHipX = (lHip.x + rHip.x) / 2;
+
+      let targetCenterX = ((midShoulderX + midHipX) / 2) / w;
+      if (isMirror) {
+        targetCenterX = 1 - targetCenterX;
+      }
+      const targetShoulderY = midShoulderY / h;
+
+      // スムーズに補間して追従
+      smoothedCenterX += (targetCenterX - smoothedCenterX) * 0.25;
+      smoothedShoulderY += (targetShoulderY - smoothedShoulderY) * 0.25;
+
+      guideConfig.centerXRatio = Math.max(0.1, Math.min(0.9, smoothedCenterX));
+      guideConfig.shoulderYRatio = Math.max(0.1, Math.min(0.85, smoothedShoulderY));
+    }
+
+    function analyzeKyudoForm(lm, worldLm) {
+      // 3Dワールド座標があれば奥行き(Z)を含めた空間距離で計算し、正面・斜め・真横すべてに自動対応
+      const src = (worldLm && worldLm.length >= 25) ? worldLm : lm;
+      const lShoulder = src[11], rShoulder = src[12];
+      const lElbow = src[13], rElbow = src[14];
+      const lWrist = src[15], rWrist = src[16];
+      const lHip = src[23], rHip = src[24];
+      const nose = src[0];
+
+      // 撮影方向（正面・斜め・真横）を自動判定
+      const dxShoulder = Math.abs(rShoulder.x - lShoulder.x);
+      const dzShoulder = Math.abs((rShoulder.z || 0) - (lShoulder.z || 0));
+      const torsoHeight = Math.abs(((lHip.y + rHip.y) / 2) - ((lShoulder.y + rShoulder.y) / 2)) || 1;
+      const lateralRatio = dxShoulder / torsoHeight; // 正面なら約0.5〜0.7、真横なら0.15以下
+
+      let detectedView = 'front';
+      if (lateralRatio < 0.22) detectedView = 'side';
+      else if (lateralRatio < 0.42) detectedView = 'oblique';
+
+      const viewLabels = {
+        front: '自動認識: 正面・背面',
+        oblique: '自動認識: 斜め45° (3D)',
+        side: '自動認識: 真横 (前後軸)'
+      };
+
+      // 1. 両肩の水平ズレ角度（3D空間上の水平面距離 hypot(dx, dz) を分母にすることで真横や斜めでも破綻しない）
+      const dShoulderY = rShoulder.y - lShoulder.y;
+      const shoulderHorizDist = Math.hypot(dxShoulder, dzShoulder) || 0.001;
+      const shoulderAngle = Math.abs(Math.atan2(dShoulderY, shoulderHorizDist) * (180 / Math.PI));
+
+      // 2. 体幹（肩中点〜腰中点）の3D垂直ズレ角度（左右傾き＋前後傾き(のけぞり・突っ込み)を統合）
+      const midShoulder = {
+        x: (lShoulder.x + rShoulder.x) / 2,
+        y: (lShoulder.y + rShoulder.y) / 2,
+        z: ((lShoulder.z || 0) + (rShoulder.z || 0)) / 2
+      };
+      const midHip = {
+        x: (lHip.x + rHip.x) / 2,
+        y: (lHip.y + rHip.y) / 2,
+        z: ((lHip.z || 0) + (rHip.z || 0)) / 2
+      };
+      const dSpineX = midShoulder.x - midHip.x;
+      const dSpineZ = midShoulder.z - midHip.z;
+      const dSpineY = Math.abs(midHip.y - midShoulder.y) || 0.001;
+      const spineLeanHoriz = (detectedView === 'side')
+        ? Math.abs(dSpineX) // 真横撮影では画面上のXズレが「前後傾き」になる
+        : Math.hypot(dSpineX, dSpineZ * 0.65);
+      const spineAngle = Math.abs(Math.atan2(spineLeanHoriz, dSpineY) * (180 / Math.PI));
+
+      // 3. 両腕・矢筋の水平ズレ角度（3D空間の水平距離基準）
+      const leftArm = (lElbow && lWrist)
+        ? { x: (lElbow.x + lWrist.x) / 2, y: (lElbow.y + lWrist.y) / 2, z: ((lElbow.z || 0) + (lWrist.z || 0)) / 2 }
+        : lShoulder;
+      const rightArm = (rElbow && rWrist)
+        ? { x: (rElbow.x + rWrist.x) / 2, y: (rElbow.y + rWrist.y) / 2, z: ((rElbow.z || 0) + (rWrist.z || 0)) / 2 }
+        : rShoulder;
+      const armsHorizDist = Math.hypot(rightArm.x - leftArm.x, rightArm.z - leftArm.z) || 0.001;
+      const armsAngle = Math.abs(Math.atan2(rightArm.y - leftArm.y, armsHorizDist) * (180 / Math.PI));
+
+      // 4. 首筋（耳中点または鼻〜肩中点）の3D垂直ズレ角度
+      let neckAngle = 0;
+      const lEar = src[7], rEar = src[8];
+      const headRef = (lEar && rEar)
+        ? { x: (lEar.x + rEar.x) / 2, y: (lEar.y + rEar.y) / 2, z: ((lEar.z || 0) + (rEar.z || 0)) / 2 }
+        : nose;
+      if (headRef) {
+        const dNeckX = headRef.x - midShoulder.x;
+        const dNeckZ = headRef.z - midShoulder.z;
+        const dNeckY = Math.abs(midShoulder.y - headRef.y) || 0.001;
+        const neckHoriz = (detectedView === 'side') ? Math.abs(dNeckX) : Math.hypot(dNeckX, dNeckZ * 0.6);
+        neckAngle = Math.abs(Math.atan2(neckHoriz, dNeckY) * (180 / Math.PI));
+      }
+
+      const preset = STRICTNESS_PRESETS[currentStrictnessLevel] || STRICTNESS_PRESETS[3];
+      const deductShoulder = Math.round(Math.max(0, shoulderAngle - preset.tolMain) * preset.multMain);
+      const deductSpine    = Math.round(Math.max(0, spineAngle - preset.tolMain) * preset.multMain);
+      const deductArms     = Math.round(Math.max(0, armsAngle - preset.tolSub) * preset.multSub);
+      const deductNeck     = Math.round(Math.max(0, neckAngle - preset.tolSub) * preset.multSub);
+
+      const rawScore = 100 - (deductShoulder + deductSpine + deductArms + deductNeck);
+      const score = Math.max(0, Math.min(100, rawScore));
+
+      let status = '正射（師範レベル）';
+      let colorHex = '#22c55e';
+      let level = 'good';
+      if (score < 50) {
+        status = '乱れ大（要修正）';
+        colorHex = '#ef4444';
+        level = 'bad';
+      } else if (score < 75) {
+        status = '要注意（微ズレあり）';
+        colorHex = '#f59e0b';
+        level = 'warn';
+      } else if (score < 90) {
+        status = '良好（あと一歩）';
+        colorHex = '#38bdf8';
+        level = 'ok';
+      }
+
+      const deductions = [];
+      if (deductShoulder > 0) deductions.push(`肩の高さ差 -${deductShoulder}点`);
+      if (deductSpine > 0)    deductions.push(detectedView === 'side' ? `前後傾き -${deductSpine}点` : `体幹ブレ -${deductSpine}点`);
+      if (deductArms > 0)     deductions.push(`矢筋ズレ -${deductArms}点`);
+      if (deductNeck > 0)     deductions.push(`首筋傾き -${deductNeck}点`);
+
+      return {
+        detectedView,
+        viewLabel: viewLabels[detectedView],
+        shoulderAngle,
+        spineAngle,
+        armsAngle,
+        neckAngle,
+        deductShoulder,
+        deductSpine,
+        deductArms,
+        deductNeck,
+        score,
+        status,
+        colorHex,
+        level,
+        deductions,
+        preset
+      };
+    }
+
+    function drawKyudoSkeleton(lm, analysis) {
+      const lShoulder = lm[11], rShoulder = lm[12];
+      const lElbow = lm[13], rElbow = lm[14];
+      const lWrist = lm[15], rWrist = lm[16];
+      const lHip = lm[23], rHip = lm[24];
+      const nose = lm[0];
+
+      const midShoulder = { x: (lShoulder.x + rShoulder.x) / 2, y: (lShoulder.y + rShoulder.y) / 2 };
+      const midHip = { x: (lHip.x + rHip.x) / 2, y: (lHip.y + rHip.y) / 2 };
+
+      canvasCtx.lineCap = 'round';
+
+      // 両肩ライン（水平基準との比較用・太線）
+      const shoulderOk = analysis.shoulderAngle <= analysis.preset.tolMain;
+      canvasCtx.strokeStyle = shoulderOk ? '#22c55e' : '#f59e0b';
+      canvasCtx.lineWidth = 5;
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(lShoulder.x, lShoulder.y);
+      canvasCtx.lineTo(rShoulder.x, rShoulder.y);
+      canvasCtx.stroke();
+
+      // 体幹中心線（背骨軸）
+      const spineOk = analysis.spineAngle <= analysis.preset.tolMain;
+      canvasCtx.strokeStyle = spineOk ? '#22c55e' : '#ef4444';
+      canvasCtx.lineWidth = 4;
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(midShoulder.x, midShoulder.y);
+      canvasCtx.lineTo(midHip.x, midHip.y);
+      canvasCtx.stroke();
+
+      // 首筋ライン
+      if (nose) {
+        canvasCtx.strokeStyle = analysis.neckAngle <= analysis.preset.tolSub ? '#38bdf8' : '#f59e0b';
+        canvasCtx.lineWidth = 3;
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(nose.x, nose.y);
+        canvasCtx.lineTo(midShoulder.x, midShoulder.y);
+        canvasCtx.stroke();
+      }
+
+      // 両腕ライン（肩〜肘〜手首）
+      canvasCtx.strokeStyle = '#f8fafc';
+      canvasCtx.lineWidth = 3;
+      if (lElbow && lWrist) {
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(lShoulder.x, lShoulder.y);
+        canvasCtx.lineTo(lElbow.x, lElbow.y);
+        canvasCtx.lineTo(lWrist.x, lWrist.y);
+        canvasCtx.stroke();
+      }
+      if (rElbow && rWrist) {
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(rShoulder.x, rShoulder.y);
+        canvasCtx.lineTo(rElbow.x, rElbow.y);
+        canvasCtx.lineTo(rWrist.x, rWrist.y);
+        canvasCtx.stroke();
+      }
+
+      // 関節ポイントのドット描画
+      [lShoulder, rShoulder, lElbow, rElbow, lWrist, rWrist, lHip, rHip].forEach(pt => {
+        if (!pt) return;
+        canvasCtx.fillStyle = '#d93829';
+        canvasCtx.beginPath();
+        canvasCtx.arc(pt.x, pt.y, 5, 0, Math.PI * 2);
+        canvasCtx.fill();
+        canvasCtx.strokeStyle = '#ffffff';
+        canvasCtx.lineWidth = 1.5;
+        canvasCtx.stroke();
+      });
+    }
+
+    function drawCrosshairGuides(w, h) {
+      const cx = w * guideConfig.centerXRatio;
+      const sy = h * guideConfig.shoulderYRatio;
+
+      canvasCtx.save();
+      canvasCtx.strokeStyle = 'rgba(217, 56, 41, 0.75)';
+      canvasCtx.lineWidth = 1.5;
+      canvasCtx.setLineDash([8, 6]);
+
+      // 縦軸（体幹・矢筋基準）
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(cx, 0);
+      canvasCtx.lineTo(cx, h);
+      canvasCtx.stroke();
+
+      // 横軸（両肩水平基準）
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(0, sy);
+      canvasCtx.lineTo(w, sy);
+      canvasCtx.stroke();
+
+      // 交点ターゲットマーク
+      canvasCtx.setLineDash([]);
+      canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      canvasCtx.beginPath();
+      canvasCtx.arc(cx, sy, 10, 0, Math.PI * 2);
+      canvasCtx.stroke();
+      canvasCtx.restore();
+    }
+
+    // 録画動画ファイル内にもスコア・角度・REC表示を直接焼き込むHUD描画
+    function drawRecordingHudOverlay(w, h) {
+      if (latestMetrics.score === null) return;
+      canvasCtx.save();
+
+      const pad = 12;
+      const boxW = Math.min(340, w - pad * 2);
+      const boxH = 54;
+      canvasCtx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      canvasCtx.beginPath();
+      canvasCtx.roundRect(pad, h - boxH - pad, boxW, boxH, 10);
+      canvasCtx.fill();
+
+      canvasCtx.fillStyle = '#ffffff';
+      canvasCtx.font = 'bold 14px "Noto Sans JP", sans-serif';
+      canvasCtx.fillText(`AI正射診断: ${latestMetrics.score}点 (${latestMetrics.status})`, pad + 12, h - boxH - pad + 22);
+
+      canvasCtx.fillStyle = '#cbd5e1';
+      canvasCtx.font = '12px monospace';
+      canvasCtx.fillText(
+        `[${latestMetrics.viewLabel || '3D'}] 肩:${latestMetrics.shoulderAngle.toFixed(1)}° 体幹:${latestMetrics.spineAngle.toFixed(1)}° 腕:${latestMetrics.armsAngle.toFixed(1)}°`,
+        pad + 12,
+        h - boxH - pad + 42
+      );
+
+      if (isRecording) {
+        canvasCtx.fillStyle = 'rgba(220, 38, 38, 0.9)';
+        canvasCtx.beginPath();
+        canvasCtx.roundRect(w - 92, pad, 80, 28, 14);
+        canvasCtx.fill();
+        canvasCtx.fillStyle = '#ffffff';
+        canvasCtx.font = 'bold 12px monospace';
+        canvasCtx.fillText('● REC', w - 76, pad + 18);
+      }
+
+      if (idealPoseData && latestMetrics.idealSyncRate !== null) {
+        canvasCtx.fillStyle = 'rgba(2, 132, 199, 0.88)';
+        canvasCtx.beginPath();
+        canvasCtx.roundRect(w - 175, h - 42 - pad, 163, 42, 10);
+        canvasCtx.fill();
+        canvasCtx.fillStyle = '#ffffff';
+        canvasCtx.font = 'bold 13px "Noto Sans JP", sans-serif';
+        canvasCtx.fillText(`お手本一致度: ${latestMetrics.idealSyncRate}%`, w - 163, h - 22 - pad);
+      }
+
+      canvasCtx.restore();
+    }
+
+    function updateMetricsUI(analysis, idealComparison = null) {
+      latestMetrics = {
+        viewLabel: analysis.viewLabel,
+        shoulderAngle: analysis.shoulderAngle,
+        spineAngle: analysis.spineAngle,
+        armsAngle: analysis.armsAngle,
+        neckAngle: analysis.neckAngle,
+        score: analysis.score,
+        status: analysis.status,
+        deductionsSummary: analysis.deductions.join(' / ') || '減点なし',
+        idealSyncRate: idealComparison ? idealComparison.syncRate : null
+      };
+
+      // お手本比較数値のUI更新
+      if (idealComparison) {
+        const syncEl = document.getElementById('valIdealSync');
+        syncEl.textContent = `${idealComparison.syncRate}%`;
+        syncEl.className = 'text-base font-bold font-mono ' + (
+          idealComparison.syncRate >= 85 ? 'text-emerald-600' :
+          idealComparison.syncRate >= 65 ? 'text-sky-600' : 'text-amber-600'
+        );
+        document.getElementById('valIdealShoulderDiff').textContent = `±${idealComparison.shoulderDiff.toFixed(1)}°`;
+        document.getElementById('valIdealArmsDiff').textContent = `±${idealComparison.armsDiff.toFixed(1)}°`;
+      }
+
+      // 撮影アングルバッジ更新
+      const viewBadge = document.getElementById('detectedViewAngleBadge');
+      if (viewBadge) viewBadge.textContent = analysis.viewLabel;
+
+      const descSpine = document.getElementById('descSpineText');
+      if (descSpine) {
+        descSpine.textContent = analysis.detectedView === 'side'
+          ? 'のけぞり・突っ込み（前後軸）'
+          : '三重十文字（前後・左右の軸）';
+      }
+
+      // 上部ライブバナー更新
+      document.getElementById('judgmentLabel').textContent = analysis.status;
+      const scoreEl = document.getElementById('liveScoreText');
+      scoreEl.textContent = analysis.score;
+      scoreEl.className = 'text-base font-bold ' + (
+        analysis.score >= 85 ? 'text-emerald-400' :
+        analysis.score >= 65 ? 'text-amber-400' : 'text-red-400'
+      );
+
+      // 4軸カード数値更新
+      document.getElementById('valShoulderAngle').textContent = analysis.shoulderAngle.toFixed(1);
+      document.getElementById('valSpineAngle').textContent = analysis.spineAngle.toFixed(1);
+      document.getElementById('valArmsAngle').textContent = analysis.armsAngle.toFixed(1);
+      document.getElementById('valNeckAngle').textContent = analysis.neckAngle.toFixed(1);
+
+      document.getElementById('deductShoulder').textContent = analysis.deductShoulder > 0 ? `-${analysis.deductShoulder}点` : '0点';
+      document.getElementById('deductSpine').textContent    = analysis.deductSpine > 0 ? `-${analysis.deductSpine}点` : '0点';
+      document.getElementById('deductArms').textContent     = analysis.deductArms > 0 ? `-${analysis.deductArms}点` : '0点';
+      document.getElementById('deductNeck').textContent     = analysis.deductNeck > 0 ? `-${analysis.deductNeck}点` : '0点';
+
+      // カード枠線の色分け
+      setCardHighlight('cardShoulder', analysis.deductShoulder === 0);
+      setCardHighlight('cardSpine', analysis.deductSpine === 0);
+      setCardHighlight('cardArms', analysis.deductArms === 0);
+      setCardHighlight('cardNeck', analysis.deductNeck === 0);
+
+      // 減点内訳バッジ
+      const tagsContainer = document.getElementById('deductionTags');
+      if (analysis.deductions.length === 0) {
+        tagsContainer.innerHTML = '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">減点なし（五重十文字 良好）</span>';
+      } else {
+        tagsContainer.innerHTML = analysis.deductions
+          .map(d => `<span class="px-2 py-0.5 rounded bg-red-100 text-red-800 font-bold">${d}</span>`)
+          .join('');
+      }
+
+      // AIコーチ診断メッセージ
+      const msgEl = document.getElementById('aiFeedbackMessage');
+      if (analysis.deductions.length === 0) {
+        msgEl.textContent = `【${analysis.viewLabel}】両肩の水平・体幹の垂直・両腕の高さが基準内に収まっています。この肩甲骨の収まりと押し方の感覚をメモに残しましょう！`;
+      } else if (analysis.deductShoulder >= analysis.deductSpine) {
+        msgEl.textContent = `【${analysis.viewLabel}】両肩の水平に ${analysis.shoulderAngle.toFixed(1)}° の高低差が見られます。引き分け始めに肩甲骨が浮き上がっていないか意識して修正しましょう。`;
+      } else if (analysis.detectedView === 'side') {
+        msgEl.textContent = `【${analysis.viewLabel}】体が前後方向に ${analysis.spineAngle.toFixed(1)}° 傾いています（のけぞり／前傾）。土踏まずから頭頂まで一本の軸を保ちましょう。`;
+      } else {
+        msgEl.textContent = `【${analysis.viewLabel}】体幹の軸に ${analysis.spineAngle.toFixed(1)}° の傾きが生じています。腰と両肩の縦のライン（三重十文字）を真っ直ぐ保ちましょう。`;
+      }
+
+      // 的記録タブの連動サマリー更新
+      const linkedEl = document.getElementById('linkedFormSummary');
+      if (linkedEl) {
+        linkedEl.textContent = `${analysis.score}点（肩:${analysis.shoulderAngle.toFixed(1)}° / 体幹:${analysis.spineAngle.toFixed(1)}°）`;
+      }
+    }
+
+    function setCardHighlight(cardId, isOk) {
+      const el = document.getElementById(cardId);
+      if (!el) return;
+      el.className = isOk
+        ? 'p-3 rounded-xl bg-emerald-50/60 border-2 border-emerald-400 transition-colors'
+        : 'p-3 rounded-xl bg-amber-50/70 border-2 border-amber-400 transition-colors';
+    }
+
+    function updateStrictnessSetting(val) {
+      currentStrictnessLevel = parseInt(val, 10) || 3;
+      const preset = STRICTNESS_PRESETS[currentStrictnessLevel];
+      document.getElementById('strictnessLabel').textContent = preset.name;
+      document.getElementById('strictnessBadge').textContent = preset.badge;
+    }
+
+    function updateGuideSliders() {
+      const cx = document.getElementById('centerXSlider').value;
+      const sy = document.getElementById('shoulderYSlider').value;
+      guideConfig.centerXRatio = cx / 100;
+      guideConfig.shoulderYRatio = sy / 100;
+      document.getElementById('centerXVal').textContent = `${cx}%`;
+      document.getElementById('shoulderYVal').textContent = `${sy}%`;
+    }
+
+    document.getElementById('showCrosshairToggle').addEventListener('change', (e) => {
+      guideConfig.showCrosshair = e.target.checked;
+    });
+    document.getElementById('showSkeletonToggle').addEventListener('change', (e) => {
+      guideConfig.showSkeleton = e.target.checked;
+    });
+    document.getElementById('showIdealGhostToggle').addEventListener('change', (e) => {
+      showIdealGhost = e.target.checked;
+    });
+    document.getElementById('autoFollowGuideToggle').addEventListener('change', (e) => {
+      guideConfig.autoFollow = e.target.checked;
+      const sliderBox = document.getElementById('manualGuideSlidersBox');
+      if (e.target.checked) {
+        sliderBox.classList.add('opacity-50', 'pointer-events-none');
+        showToast('十字ガイドを「体の中心に自動追従」に設定しました');
+      } else {
+        sliderBox.classList.remove('opacity-50', 'pointer-events-none');
+        updateGuideSliders();
+        showToast('十字ガイドを手動スライダー調整に切り替えました');
+      }
+    });
+
+    function formatTime(sec) {
+      if (isNaN(sec)) return '00:00';
+      const m = Math.floor(sec / 60).toString().padStart(2, '0');
+      const s = Math.floor(sec % 60).toString().padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    // ==========================================
+    // 解析映像の録画・ダウンロード機能（MediaRecorder）
+    // ==========================================
+    function toggleRecording() {
+      if (isRecording) {
+        stopRecording();
+      } else {
+        startRecording();
+      }
+    }
+
+    function startRecording() {
+      if (currentMode === 'idle') {
+        showToast('先に「道場カメラ起動」または「射形動画を選択」を開始してください', 'error');
+        return;
+      }
+
+      if (typeof MediaRecorder === 'undefined' || !canvasElement.captureStream) {
+        showToast('お使いのブラウザは画面録画機能に対応していません', 'error');
+        return;
+      }
+
+      try {
+        const canvasStream = canvasElement.captureStream(30);
+        recordedChunks = [];
+
+        const mimeTypes = [
+          'video/mp4',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ];
+        const selectedMime = mimeTypes.find(type => MediaRecorder.isTypeSupported(type)) || '';
+
+        mediaRecorder = selectedMime
+          ? new MediaRecorder(canvasStream, { mimeType: selectedMime })
+          : new MediaRecorder(canvasStream);
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            recordedChunks.push(e.data);
+          }
+        };
+
+        mediaRecorder.onstop = () => {
+          if (recordedChunks.length === 0) return;
+          const actualMime = mediaRecorder.mimeType || 'video/webm';
+          const ext = actualMime.includes('mp4') ? 'mp4' : 'webm';
+          const blob = new Blob(recordedChunks, { type: actualMime });
+          const url = URL.createObjectURL(blob);
+
+          const now = new Date();
+          const dateStr = `${now.getFullYear()}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getDate().toString().padStart(2, '0')}_${now.getHours().toString().padStart(2, '0')}${now.getMinutes().toString().padStart(2, '0')}`;
+
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `AI正射診断_${dateStr}.${ext}`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          showToast('解析映像を動画ファイルとして保存しました');
+        };
+
+        mediaRecorder.start(200);
+        isRecording = true;
+        recordStartTime = Date.now();
+
+        document.getElementById('recordBtnLabel').textContent = '録画停止・保存';
+        document.getElementById('recordDotIcon').classList.add('animate-ping');
+        const timerEl = document.getElementById('recordTimerText');
+        timerEl.classList.remove('hidden');
+        timerEl.textContent = '00:00';
+
+        recordTimerInterval = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - recordStartTime) / 1000);
+          timerEl.textContent = formatTime(elapsed);
+        }, 500);
+
+        showToast('解析映像の録画を開始しました');
+      } catch (err) {
+        console.error('Recording error:', err);
+        showToast('録画の開始に失敗しました', 'error');
+      }
+    }
+
+    function stopRecording() {
+      if (!isRecording) return;
+      isRecording = false;
+      clearInterval(recordTimerInterval);
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+      document.getElementById('recordBtnLabel').textContent = '録画開始';
+      document.getElementById('recordDotIcon').classList.remove('animate-ping');
+      document.getElementById('recordTimerText').classList.add('hidden');
+    }
+
+    // ==========================================
+    // 右カラム タブ切り替え（射の診断 / 的・実験メモ）
+    // ==========================================
+    function switchRightTab(tabName) {
+      const btnForm = document.getElementById('tabBtnForm');
+      const btnMato = document.getElementById('tabBtnMato');
+      const panelForm = document.getElementById('tabPanelForm');
+      const panelMato = document.getElementById('tabPanelMato');
+
+      if (tabName === 'form') {
+        btnForm.className = 'py-2.5 px-3 rounded-xl bg-kachi-900 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-sm';
+        btnMato.className = 'py-2.5 px-3 rounded-xl bg-kinari-50 hover:bg-kinari-100 text-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition';
+        panelForm.classList.remove('hidden');
+        panelMato.classList.add('hidden');
+      } else {
+        btnMato.className = 'py-2.5 px-3 rounded-xl bg-kachi-900 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-sm';
+        btnForm.className = 'py-2.5 px-3 rounded-xl bg-kinari-50 hover:bg-kinari-100 text-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition';
+        panelMato.classList.remove('hidden');
+        panelForm.classList.add('hidden');
+      }
+    }
+
+    // ==========================================
+    // 的（矢所）記録・四つ矢・射込み集計ロジック
+    // ==========================================
+    function setShootingMode(mode) {
+      shootingMode = mode;
+      const btnSingle = document.getElementById('modeBtnSingle');
+      const btnYotsuya = document.getElementById('modeBtnYotsuya');
+      const btnIkomi = document.getElementById('modeBtnIkomi');
+      const hint = document.getElementById('shootingModeHint');
+
+      const activeCls = 'px-2.5 py-1 rounded-lg bg-kachi-900 text-white transition';
+      const normalCls = 'px-2.5 py-1 rounded-lg text-slate-600 hover:bg-kinari-100 transition';
+
+      btnSingle.className = mode === 'single' ? activeCls : normalCls;
+      btnYotsuya.className = mode === 'yotsuya' ? activeCls : normalCls;
+      btnIkomi.className = mode === 'ikomi' ? activeCls : normalCls;
+
+      if (mode === 'single') {
+        hint.textContent = '1射ずつタップして着弾位置を記録します。';
+        if (currentArrowHits.length > 1) currentArrowHits = [currentArrowHits[currentArrowHits.length - 1]];
+      } else if (mode === 'yotsuya') {
+        hint.textContent = '四つ矢（1立ち4本）を順番にタップして記録します（最大4射）。';
+        if (currentArrowHits.length > 4) currentArrowHits = currentArrowHits.slice(0, 4);
+      } else {
+        hint.textContent = '射込み練習（本数無制限）で的をタップするたび集弾傾向を自動集計します。';
+      }
+      renderArrowHitsUI();
+    }
+
+    function recordArrowHit(event) {
+      if (shootingMode === 'yotsuya' && currentArrowHits.length >= 4) {
+        showToast('四つ矢は4射までです。保存するか「1本戻す」で修正してください', 'error');
+        return;
+      }
+
+      const svg = document.getElementById('matoSvg');
+      const rect = svg.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * 240 - 120;
+      const y = ((event.clientY - rect.top) / rect.height) * 240 - 120;
+
+      const dist = Math.hypot(x, y);
+      const isHit = dist <= 95;
+
+      let dirParts = [];
+      if (y < -15) dirParts.push('上');
+      else if (y > 15) dirParts.push('下');
+      if (x < -15) dirParts.push('前');
+      else if (x > 15) dirParts.push('後');
+
+      const dirText = dirParts.length > 0 ? dirParts.join('・') : '中心';
+      const summary = `${isHit ? '的中' : '残念'}(${dirText})`;
+
+      if (shootingMode === 'single') {
+        currentArrowHits = [{ shotNum: 1, x, y, isHit, dirText, summary }];
+      } else {
+        currentArrowHits.push({
+          shotNum: currentArrowHits.length + 1,
+          x,
+          y,
+          isHit,
+          dirText,
+          summary
+        });
+      }
+      renderArrowHitsUI();
+    }
+
+    function undoLastArrowHit() {
+      if (currentArrowHits.length === 0) return;
+      currentArrowHits.pop();
+      renderArrowHitsUI();
+    }
+
+    function clearArrowHit() {
+      currentArrowHits = [];
+      renderArrowHitsUI();
+    }
+
+    function renderArrowHitsUI() {
+      const layer = document.getElementById('arrowHitsLayer');
+      const badge = document.getElementById('arrowResultBadge');
+      const countBadge = document.getElementById('shootingCountBadge');
+      const dirTextEl = document.getElementById('arrowDirectionText');
+      const chipsEl = document.getElementById('arrowChipsList');
+
+      layer.innerHTML = currentArrowHits.map((hit, idx) => {
+        const fill = hit.isHit ? '#16a34a' : '#dc2626';
+        return `
+          <g transform="translate(${hit.x.toFixed(1)}, ${hit.y.toFixed(1)})">
+            <circle r="9" fill="${fill}" stroke="#ffffff" stroke-width="2"/>
+            <text y="3.5" text-anchor="middle" font-size="10" font-weight="bold" fill="#ffffff">${idx + 1}</text>
+          </g>
+        `;
+      }).join('');
+
+      const total = currentArrowHits.length;
+      const hits = currentArrowHits.filter(h => h.isHit).length;
+      countBadge.textContent = shootingMode === 'yotsuya' ? `${total} / 4射` : `${total}本記録中`;
+
+      if (total === 0) {
+        badge.textContent = '未記録';
+        badge.className = 'px-2.5 py-0.5 rounded bg-slate-200 text-slate-600 font-bold';
+        dirTextEl.textContent = '的をタップして矢所を記録';
+        chipsEl.innerHTML = '';
+        return;
+      }
+
+      const rate = Math.round((hits / total) * 100);
+      badge.textContent = `${hits}中 / ${total}射 (${rate}%)`;
+      badge.className = hits > 0
+        ? 'px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold'
+        : 'px-2.5 py-0.5 rounded bg-red-100 text-red-800 font-bold';
+
+      const avgX = currentArrowHits.reduce((acc, h) => acc + h.x, 0) / total;
+      const avgY = currentArrowHits.reduce((acc, h) => acc + h.y, 0) / total;
+      const trend = [];
+      if (avgY < -18) trend.push('上寄り');
+      else if (avgY > 18) trend.push('下寄り');
+      if (avgX < -18) trend.push('前寄り');
+      else if (avgX > 18) trend.push('後寄り');
+
+      const latest = currentArrowHits[total - 1];
+      dirTextEl.textContent = total === 1
+        ? `${latest.summary}`
+        : `直近:${latest.summary} ／ 傾向:${trend.length ? trend.join('・') : '中心付近に集束'}`;
+
+      chipsEl.innerHTML = currentArrowHits.map((h, i) => `
+        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${h.isHit ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}">
+          ${i + 1}射:${h.summary}
+        </span>
+      `).join('');
+    }
+
+    // ==========================================
+    // 実験メモ保存・一覧表示・CSV出力（localStorage）
+    // ==========================================
+    const STORAGE_KEY = 'kyudo_seisha_inquiry_logs_v2';
+
+    function loadExperimentLogs() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveExperimentLog(event) {
+      event.preventDefault();
+      const condition = document.getElementById('memoCondition').value;
+      const phase = document.getElementById('memoPhase').value;
+      const note = document.getElementById('memoNote').value.trim();
+      if (!note) return;
+
+      const total = currentArrowHits.length;
+      const hits = currentArrowHits.filter(h => h.isHit).length;
+      const modeLabel = shootingMode === 'yotsuya' ? '四つ矢' : shootingMode === 'ikomi' ? '射込み' : '1射';
+
+      const newEntry = {
+        id: Date.now(),
+        timestamp: new Date().toLocaleString('ja-JP', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        condition,
+        phase,
+        note,
+        score: latestMetrics.score,
+        shoulderAngle: latestMetrics.shoulderAngle !== null ? latestMetrics.shoulderAngle.toFixed(1) : '-',
+        spineAngle: latestMetrics.spineAngle !== null ? latestMetrics.spineAngle.toFixed(1) : '-',
+        shootingMode: modeLabel,
+        hitSummary: total > 0 ? `${hits}中/${total}射 (${Math.round((hits / total) * 100)}%)` : '矢所なし',
+        arrowDetails: currentArrowHits.map((h, i) => `${i + 1}:${h.summary}`).join(' '),
+        arrows: [...currentArrowHits]
+      };
+
+      const logs = loadExperimentLogs();
+      logs.unshift(newEntry);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(logs));
+
+      document.getElementById('memoNote').value = '';
+      clearArrowHit();
+      renderExperimentLogs();
+      showToast('検証ログを保存しました');
+    }
+
+    function renderExperimentLogs() {
+      const logs = loadExperimentLogs();
+      const listEl = document.getElementById('experimentLogList');
+      const countEl = document.getElementById('logCount');
+      if (countEl) countEl.textContent = logs.length;
+
+      if (logs.length === 0) {
+        listEl.innerHTML = '<div class="text-center text-xs text-slate-400 py-6">まだ記録がありません。射の診断や矢所をタップして記録しましょう。</div>';
+        return;
+      }
+
+      listEl.innerHTML = logs.map(log => {
+        const miniDots = (log.arrows || []).map(a =>
+          `<circle cx="${a.x.toFixed(1)}" cy="${a.y.toFixed(1)}" r="14" fill="${a.isHit ? '#16a34a' : '#dc2626'}" stroke="#fff" stroke-width="3"/>`
+        ).join('');
+
+        return `
+          <div class="p-3 rounded-xl bg-kinari-50 border border-kinari-200 text-xs flex gap-2.5 items-start">
+            <svg viewBox="-110 -110 220 220" class="w-11 h-11 shrink-0 bg-white rounded-lg border border-kinari-200 p-0.5">
+              <circle cx="0" cy="0" r="95" fill="#1e293b"/>
+              <circle cx="0" cy="0" r="65" fill="#fff"/>
+              <circle cx="0" cy="0" r="32" fill="#1e293b"/>
+              ${miniDots}
+            </svg>
+            <div class="flex-1 min-w-0">
+              <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
+                <span class="font-bold text-kachi-900">${log.condition}</span>
+                <span class="text-[11px] text-slate-400 font-mono">${log.timestamp}</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5 mb-1 text-[11px]">
+                <span class="px-1.5 py-0.5 rounded bg-kachi-900 text-white font-mono">スコア:${log.score ?? '-'}点</span>
+                <span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">${log.shootingMode}: ${log.hitSummary}</span>
+                <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">${log.phase}</span>
+              </div>
+              <p class="text-slate-700 leading-relaxed break-words">${log.note}</p>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function clearAllLogs() {
+      localStorage.removeItem(STORAGE_KEY);
+      renderExperimentLogs();
+      showToast('履歴をクリアしました');
+    }
+
+    function exportLogsCSV() {
+      const logs = loadExperimentLogs();
+      if (logs.length === 0) {
+        showToast('出力する記録データがありません', 'error');
+        return;
+      }
+
+      const headers = ['日時', '練習条件', '射法八節', '正射スコア', '肩ズレ角度', '体幹ズレ角度', '記録方式', '的中集計', '矢所詳細', '感覚メモ'];
+      const rows = logs.map(l => [
+        l.timestamp,
+        l.condition,
+        l.phase,
+        l.score ?? '',
+        l.shoulderAngle,
+        l.spineAngle,
+        l.shootingMode || '1射',
+        l.hitSummary || '',
+        l.arrowDetails || '',
+        `"${(l.note || '').replace(/"/g, '""')}"`
+      ].join(','));
+
+      const bom = '\uFEFF';
+      const csvContent = bom + headers.join(',') + '\n' + rows.join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `AI正射診断_実験データ_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('CSVファイルをダウンロードしました');
+    }
+
+    // ==========================================
+    // モーダル・トースト通知・起動時初期化
+    // ==========================================
+    function toggleHelpModal(show) {
+      const modal = document.getElementById('helpModal');
+      if (show) modal.classList.remove('hidden');
+      else modal.classList.add('hidden');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      toast.className = `toast-enter px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-medium text-white flex items-center gap-2 ${
+        type === 'error' ? 'bg-red-600' : 'bg-kachi-900 border border-slate-700'
+      }`;
+      toast.innerHTML = `<i class="fa-solid ${type === 'error' ? 'fa-circle-exclamation' : 'fa-circle-check text-emerald-400'}"></i><span>${message}</span>`;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.3s';
+        setTimeout(() => toast.remove(), 300);
+      }, 3000);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initMediaPipePose();
+      renderExperimentLogs();
+    });
+  </script>
+</body>
+</html>
